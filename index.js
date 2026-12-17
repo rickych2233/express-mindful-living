@@ -21,48 +21,51 @@ const notificationRoutes = require("./src/routes/notificationRoutes");
 const path = require("path");
 
 const app = express();
+app.set("trust proxy", 1);
 const PORT = Number(process.env.PORT) || 3001;
+const isProd = process.env.NODE_ENV === "production";
 
 // Support multiple allowed origins for CORS
-const defaultOrigins = [
+const prodOrigins = [
+  "https://admin.satyatech.org",
+  "https://satyatech.org",
+  "https://www.satyatech.org",
+];
+const devOrigins = [
   "http://localhost:5173",
   "http://localhost:3000",
   "http://187.124.129.55",
-  "https://admin.satyatech.org",
   "http://admin.satyatech.org",
-  "https://satyatech.org",
-  "https://www.satyatech.org",
   "http://satyatech.org",
   "http://www.satyatech.org",
 ];
 const allowedOrigins = Array.from(
   new Set([
-    ...defaultOrigins,
+    ...prodOrigins,
+    ...(isProd ? [] : devOrigins),
     ...(process.env.FRONTEND_ORIGIN || "")
       .split(",")
       .map((o) => o.trim())
       .filter(Boolean),
   ])
 );
+const subdomainPattern = /^https?:\/\/([a-z0-9-]+\.)?satyatech\.org$/i;
 
 app.use(
   cors({
     origin: function (origin, callback) {
       // Allow requests with no origin (mobile apps, curl, same-origin GETs, etc.)
       if (!origin) return callback(null, true);
-      if (
-        allowedOrigins.includes(origin) ||
-        /^https?:\/\/([a-z0-9-]+\.)?satyatech\.org$/i.test(origin)
-      ) {
+      if (allowedOrigins.includes(origin) || (!isProd && subdomainPattern.test(origin))) {
         return callback(null, true);
       }
       return callback(new Error("Not allowed by CORS"));
     },
     credentials: true,
+    exposedHeaders: ["RateLimit-Reset", "Retry-After"],
   })
 );
 const cookieParser = require("cookie-parser");
-const rateLimit = require("express-rate-limit");
 app.use(cookieParser());
 // Baseline security headers (helmet-lite).
 app.use((_req, res, next) => {
@@ -72,17 +75,9 @@ app.use((_req, res, next) => {
   res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   next();
 });
-// Brute-force guards on credential endpoints.
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { message: "terlalu banyak percobaan, coba lagi nanti" },
-});
 
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(express.json({ limit: '15mb' }));
+app.use(express.urlencoded({ limit: '15mb', extended: true }));
 
 app.get("/", (req, res) => {
   res.send("API auth Express + PostgreSQL aktif");
@@ -92,7 +87,7 @@ const { ensureRefreshTable } = require("./src/controllers/AuthController");
 const { authenticate, authorize } = require("./src/middleware/auth");
 
 const { router: progressRoutes, ensureProgressTable } = require("./src/routes/progressRoutes");
-app.use("/api/auth", authLimiter, authRoutes);
+app.use("/api/auth", authRoutes);
 app.use("/api/progress", progressRoutes);
 app.use("/api/users", userRoutes);
 // Content management: reads are public for the mobile app, writes are
@@ -110,7 +105,15 @@ app.use("/api/community", communityRoutes);
 app.use("/api", notesRoutes); // Provides /api/notes, /api/bookmarks, /api/note-categories
 app.use("/api/translate", translationRoutes);
 app.use("/api/notifications", notificationRoutes);
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+app.use(
+  "/uploads",
+  express.static(path.join(__dirname, "uploads"), {
+    setHeaders: (res) => {
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    },
+  }),
+);
 (async () => {
   try {
     await initDatabase();
@@ -123,8 +126,59 @@ app.use("/uploads", express.static(path.join(__dirname, "uploads")));
     await pool.query(`
       ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT
     `);
-    app.listen(PORT, () => {
-      console.log(`Server berjalan di port ${PORT}`);
+    const fs = require("fs");
+    const { spawn } = require("child_process");
+    const rustBin = path.join(
+      __dirname,
+      "rust-server",
+      "target",
+      "release",
+      "satyatech-rust-api",
+    );
+    const useRustGateway =
+      process.env.DISABLE_RUST_GATEWAY !== "1" && fs.existsSync(rustBin);
+    const internalNodePort = Number(process.env.INTERNAL_NODE_PORT) || 3002;
+    const listenPort = useRustGateway ? internalNodePort : PORT;
+
+    app.listen(listenPort, () => {
+      console.log(`Server berjalan di port ${listenPort}`);
+      if (useRustGateway) {
+        let shuttingDown = false;
+        let rustProc = null;
+        const startRust = () => {
+          rustProc = spawn(rustBin, [], {
+            cwd: __dirname,
+            env: {
+              ...process.env,
+              PORT: String(PORT),
+              INTERNAL_NODE_PORT: String(internalNodePort),
+            },
+            stdio: "inherit",
+          });
+          rustProc.on("exit", (code) => {
+            if (!shuttingDown) {
+              console.error(`Rust Axum server exited (${code}); restarting in 1s`);
+              setTimeout(startRust, 1000);
+            }
+          });
+        };
+        startRust();
+        const cleanup = () => {
+          shuttingDown = true;
+          if (rustProc && !rustProc.killed) {
+            rustProc.kill("SIGTERM");
+          }
+        };
+        process.on("SIGTERM", () => {
+          cleanup();
+          process.exit(0);
+        });
+        process.on("SIGINT", () => {
+          cleanup();
+          process.exit(0);
+        });
+        process.on("exit", cleanup);
+      }
     });
   } catch (error) {
     console.error("FAILED_TO_START_SERVER", error);

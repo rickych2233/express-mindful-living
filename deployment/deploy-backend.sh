@@ -11,6 +11,7 @@ trap 'rm -f "$ARCHIVE"' EXIT
 cd "$BACKEND_SRC"
 npm test
 COPYFILE_DISABLE=1 tar --no-xattrs -czf "$ARCHIVE" index.js src package.json package-lock.json ecosystem.config.js \
+  rust-server/Cargo.toml rust-server/Cargo.lock rust-server/src rust-server/tests \
   deployment/preflight.cjs deployment/backup-database.cjs
 scp "$ARCHIVE" "$SERVER:/tmp/satya-backend-$DEPLOY_RELEASE.tgz"
 ssh "$SERVER" "bash -s -- '$DEPLOY_RELEASE'" < "$SCRIPT_DIR/backend-remote.sh"

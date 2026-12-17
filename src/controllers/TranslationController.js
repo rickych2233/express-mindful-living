@@ -1,6 +1,14 @@
 const translate = require('google-translate-api-x');
-const { translateContent } = require('../utils/translateContent');
+const { translateContent, cleanClipboardHtml } = require('../utils/translateContent');
 const LANGUAGES = new Set(['en', 'fr', 'id', 'ru', 'es']);
+
+function getVisibleTextLength(htmlOrText) {
+  return String(htmlOrText || '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim().length;
+}
 
 class TranslationController {
   static async translateText(req, res) {
@@ -9,7 +17,9 @@ class TranslationController {
       if (typeof text !== 'string' || !text.trim()) {
         return res.status(400).json({ message: "text is required" });
       }
-      if (text.length > 50000 || !LANGUAGES.has(source) || !Array.isArray(targets) ||
+      const cleanedText = cleanClipboardHtml(text);
+      const visibleLen = getVisibleTextLength(cleanedText);
+      if (cleanedText.length > 500000 || visibleLen > 50000 || !LANGUAGES.has(source) || !Array.isArray(targets) ||
           !targets.length || targets.length > 5 || targets.some(t => !LANGUAGES.has(t))) {
         return res.status(400).json({ message: 'Bahasa atau panjang teks tidak valid' });
       }
@@ -20,12 +30,12 @@ class TranslationController {
       // We can run these in parallel, retrying once per target on transient provider failure.
       const translationPromises = [...new Set(targets)].map(async (target) => {
         if (source === target) {
-          results[target] = text;
+          results[target] = cleanedText;
           return;
         }
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            results[target] = await translateContent(text, source, target, translate);
+            results[target] = await translateContent(cleanedText, source, target, translate);
             return;
           } catch (err) {
             if (attempt === 0) {

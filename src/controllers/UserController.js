@@ -4,7 +4,7 @@ const User = require("../models/User");
 class UserController {
   static async createUser(req, res) {
     try {
-      const { name, email, password } = req.body;
+      const { name, email, password } = req.body || {};
 
       if (!name || !email || !password) {
         return res.status(400).json({
@@ -17,28 +17,54 @@ class UserController {
         });
       }
 
-      const existingUser = await User.findByEmail(email);
+      const normalizedEmail = String(email).trim().toLowerCase();
+      const existingUser = await User.findByEmail(normalizedEmail);
+      const saltRounds = 12;
+      const password_hash = await bcrypt.hash(password, saltRounds);
+
       if (existingUser) {
-        return res.status(409).json({
-          message: "email sudah terdaftar",
+        // Only unverified pending registrations can refresh their name/password before OTP activation.
+        // Admin-deactivated accounts (email_verified !== false && active === false) must never be overwritten.
+        if (existingUser.email_verified !== false) {
+          return res.status(409).json({
+            message: "email sudah terdaftar",
+          });
+        }
+        // Pending unverified account: refresh name + password so the user can complete OTP activation
+        const updatedPending = await User.update(existingUser.id, {
+          name: String(name).trim(),
+          email: normalizedEmail,
+          password_hash,
+          active: false,
+        });
+        return res.status(201).json({
+          message: "user berhasil dibuat, silakan verifikasi kode OTP yang dikirim ke email",
+          user: {
+            id: updatedPending.id,
+            name: updatedPending.name,
+            email: updatedPending.email,
+            active: false,
+            donation_amount: updatedPending.donation_amount,
+            created_at: updatedPending.created_at,
+          },
         });
       }
 
-      const saltRounds = 10;
-      const password_hash = await bcrypt.hash(password, saltRounds);
-
       const newUser = await User.create({
-        name,
-        email,
+        name: String(name).trim(),
+        email: normalizedEmail,
         password_hash,
+        active: false,
+        email_verified: false,
       });
 
       return res.status(201).json({
-        message: "user berhasil dibuat",
+        message: "user berhasil dibuat, silakan verifikasi kode OTP yang dikirim ke email",
         user: {
           id: newUser.id,
           name: newUser.name,
           email: newUser.email,
+          active: false,
           donation_amount: newUser.donation_amount,
           created_at: newUser.created_at,
         },
@@ -70,9 +96,9 @@ class UserController {
   static async getUserById(req, res) {
     try {
       const { id } = req.params;
-      
+
       const user = await User.findById(id);
-      
+
       if (!user) {
         return res.status(404).json({
           message: "user tidak ditemukan",
@@ -117,18 +143,21 @@ class UserController {
       }
 
       let updateData = { name, email };
-      
+
       if (password) {
-        const saltRounds = 10;
+        const saltRounds = 12;
         const password_hash = await bcrypt.hash(password, saltRounds);
         updateData.password_hash = password_hash;
       }
-      
+
       if (active !== undefined) {
         updateData.active = active;
       }
 
       const updatedUser = await User.update(id, updateData);
+      if (password || updatedUser?.active === false) {
+        await User.revokeRefreshTokens(id);
+      }
 
       return res.status(200).json({
         message: "user berhasil diupdate",
@@ -152,9 +181,9 @@ class UserController {
   static async deleteUser(req, res) {
     try {
       const { id } = req.params;
-      
+
       const deletedUser = await User.delete(id);
-      
+
       if (!deletedUser) {
         return res.status(404).json({
           message: "user tidak ditemukan",
@@ -175,7 +204,7 @@ class UserController {
   static async toggleUserActive(req, res) {
     try {
       const { id } = req.params;
-      
+
       const user = await User.findById(id);
       if (!user) {
         return res.status(404).json({
@@ -184,9 +213,12 @@ class UserController {
       }
 
       const updatedUser = await User.toggleActive(id);
+      if (updatedUser?.active === false) {
+        await User.revokeRefreshTokens(id);
+      }
 
       return res.status(200).json({
-        message: `status user berhasil diubah menjadi ${updatedUser.active ? 'aktif' : 'tidak aktif'}`,
+        message: `status user berhasil diubah menjadi ${updatedUser.active ? "aktif" : "tidak aktif"}`,
         user: {
           id: updatedUser.id,
           name: updatedUser.name,
@@ -197,9 +229,9 @@ class UserController {
         },
       });
     } catch (error) {
+      console.error("TOGGLE_USER_ACTIVE_ERROR", error);
       return res.status(500).json({
         message: "terjadi kesalahan server",
-        error: error,
       });
     }
   }
@@ -208,7 +240,7 @@ class UserController {
     try {
       const { id } = req.params;
       const { active } = req.body;
-      
+
       if (active === undefined) {
         return res.status(400).json({
           message: "status active harus diisi",
@@ -223,9 +255,12 @@ class UserController {
       }
 
       const updatedUser = await User.setActive(id, active);
+      if (updatedUser?.active === false) {
+        await User.revokeRefreshTokens(id);
+      }
 
       return res.status(200).json({
-        message: `status user berhasil diubah menjadi ${updatedUser.active ? 'aktif' : 'tidak aktif'}`,
+        message: `status user berhasil diubah menjadi ${updatedUser.active ? "aktif" : "tidak aktif"}`,
         user: {
           id: updatedUser.id,
           name: updatedUser.name,

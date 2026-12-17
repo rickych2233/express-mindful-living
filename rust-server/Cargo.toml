@@ -1,0 +1,29 @@
+[package]
+name = "satyatech-rust-api"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+name = "satyatech_rust_api"
+path = "src/lib.rs"
+
+[[bin]]
+name = "satyatech-rust-api"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.7", features = ["macros"] }
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+deadpool-postgres = "0.14"
+dotenvy = "0.15"
+flate2 = "1"
+futures-util = "0.3"
+jsonwebtoken = "9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "compression-gzip", "compression-br", "set-header"] }

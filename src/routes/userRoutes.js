@@ -1,11 +1,20 @@
 const express = require("express");
+const rateLimit = require("express-rate-limit");
 const UserController = require("../controllers/UserController");
 const { authenticate, authorize } = require("../middleware/auth");
 
 const router = express.Router();
 
+const registerLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "terlalu banyak percobaan registrasi, coba lagi nanti" },
+});
+
 // Public: mobile registration + login happens via /api/auth.
-router.post("/", UserController.createUser);
+router.post("/", registerLimiter, UserController.createUser);
 
 // Admin-only user management.
 const adminOnly = [authenticate, authorize("admin")];

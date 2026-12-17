@@ -1,5 +1,8 @@
 const Section = require("../models/Section");
 const Chapter = require("../models/Chapter");
+const User = require("../models/User");
+const { AppSetting } = require("../models/AppSetting");
+const { isAdminUser } = require("../middleware/auth");
 
 class SectionController {
   static async createSection(req, res) {
@@ -64,15 +67,41 @@ class SectionController {
   static async getSectionsByChapter(req, res) {
     try {
       const { chapterId } = req.params;
+      const admin = await isAdminUser(req.user);
 
       const chapter = await Chapter.findById(chapterId);
-      if (!chapter) {
+      if (!chapter || (!admin && chapter.status !== "Published")) {
         return res.status(404).json({
           message: "chapter tidak ditemukan",
         });
       }
 
-      const sections = await Section.findByChapterId(chapterId);
+      if (!admin) {
+        let freeChapterLimit = 4;
+        try {
+          freeChapterLimit = Number((await AppSetting.get("free_chapter_limit")) ?? 4);
+        } catch (err) {
+          if (err.code !== "42P01") throw err;
+        }
+        const publishedPosition = await Chapter.getPublishedPosition(
+          chapter.chapter_order,
+          chapter.id
+        );
+        if (publishedPosition > freeChapterLimit) {
+          if (!req.user?.id) {
+            return res.status(401).json({ message: "login diperlukan untuk konten premium" });
+          }
+          const user = await User.findById(req.user.id);
+          if (!user || user.active === false || Number(user.donation_amount ?? 0) <= 0) {
+            return res.status(403).json({ message: "konten premium memerlukan langganan" });
+          }
+        }
+      }
+
+      const rawSections = await Section.findByChapterId(chapterId);
+      const sections = admin
+        ? rawSections
+        : rawSections.filter((s) => s.status === "Published");
 
       return res.status(200).json({
         message: "data sections berhasil diambil",

@@ -1,5 +1,6 @@
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
+const fs = require("fs");
 const { pool } = require("../config/database");
 const User = require("../models/User");
 const { AppSetting } = require("../models/AppSetting");
@@ -45,15 +46,24 @@ async function rotateRefreshToken(raw) {
     [sha256(raw)],
   );
   const row = rows[0];
-  if (!row || row.revoked_at || new Date(row.expires_at) < new Date()) {
+  if (!row || new Date(row.expires_at) < new Date()) {
     return null;
   }
-  // Reuse detection: a rotated token being replayed → revoke the whole family.
+  // Reuse detection with a 15-second grace window for concurrent browser tabs/fetches
+  // sending the same cookie before the first response's Set-Cookie is applied.
   if (row.rotated_at) {
+    const rotatedAgeMs = Date.now() - new Date(row.rotated_at).getTime();
+    if (rotatedAgeMs >= 0 && rotatedAgeMs <= 15000) {
+      const fresh = await issueRefreshToken(row.user_id);
+      return { userId: row.user_id, raw: fresh };
+    }
     await pool.query(
       `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1`,
       [row.user_id],
     );
+    return null;
+  }
+  if (row.revoked_at) {
     return null;
   }
   const fresh = await issueRefreshToken(row.user_id);
@@ -279,23 +289,58 @@ async function getAvatar(req, res) {
   res.json({ avatarUrl: rows[0]?.avatar_url ?? null });
 }
 
+function isValidImageMagicBytes(filePath, mimetype) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.alloc(12);
+    const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+    if (bytesRead < 3) return false;
+    if (mimetype === "image/jpeg") {
+      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    }
+    if (mimetype === "image/png") {
+      return bytesRead >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    }
+    if (mimetype === "image/webp") {
+      return bytesRead >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP";
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
 /** PUT /api/auth/profile/avatar — multipart "file" (user role, images only). */
 async function uploadAvatar(req, res) {
   const file = req.file;
   const allowed = ["image/jpeg", "image/png", "image/webp"];
   if (!file) return res.status(400).json({ message: "file harus diisi" });
+  const cleanup = () => {
+    try { fs.unlinkSync(file.path); } catch {}
+  };
   if (!allowed.includes(file.mimetype)) {
+    cleanup();
     return res.status(400).json({ message: "hanya jpg/png/webp" });
   }
   if (file.size > 5 * 1024 * 1024) {
+    cleanup();
     return res.status(400).json({ message: "maksimal 5MB" });
+  }
+  if (!isValidImageMagicBytes(file.path, file.mimetype)) {
+    cleanup();
+    return res.status(400).json({ message: "file gambar tidak valid" });
   }
   const url = `/uploads/${file.filename}`;
   await pool.query(`UPDATE users SET avatar_url = $1 WHERE id = $2`, [
     url,
     req.user.id,
   ]);
-  res.json({ avatarUrl: url });
+  res.json({ avatar_url: url, avatarUrl: url });
 }
 
 /** GET /me handler (behind authenticate). */
@@ -305,8 +350,26 @@ async function me(req, res) {
   res.json({ user: publicUser(user) });
 }
 
+async function changePassword(req, res) {
+  const { currentPassword, newPassword } = req.body || {};
+  if (typeof currentPassword !== "string" || typeof newPassword !== "string" || newPassword.length < 8) {
+    return res.status(400).json({ message: "currentPassword and newPassword are required" });
+  }
+  const { rows } = await pool.query("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);
+  const oldHash = rows[0]?.password_hash;
+  if (!oldHash || !(await bcrypt.compare(currentPassword, oldHash))) {
+    return res.status(401).json({ message: "Current password is incorrect or unavailable" });
+  }
+  const hash = await bcrypt.hash(newPassword, 12);
+  const result = await pool.query("UPDATE users SET password_hash = $1 WHERE id = $2 AND password_hash = $3 RETURNING id", [hash, req.user.id, oldHash]);
+  if (!result.rowCount) return res.status(409).json({ message: "Password changed concurrently; retry" });
+  await User.revokeRefreshTokens(req.user.id);
+  res.json({ message: "Password updated successfully" });
+}
+
 module.exports = {
   AuthController,
+  changePassword,
   ensureRefreshTable,
   issueRefreshToken,
   publicUser,

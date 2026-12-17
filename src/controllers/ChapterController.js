@@ -1,6 +1,7 @@
 const Chapter = require("../models/Chapter");
 const Section = require("../models/Section");
 const { AppSetting } = require("../models/AppSetting");
+const { isAdminUser } = require("../middleware/auth");
 
 async function saveSections(chapterId, sections, status, client) {
   if (sections === undefined) return;
@@ -58,7 +59,18 @@ class ChapterController {
 
   static async getAllChapters(req, res) {
     try {
-      const chapters = await Chapter.findAll();
+      const admin = await isAdminUser(req.user);
+      const rawChapters = await Chapter.findAll();
+      const chapters = admin
+        ? rawChapters
+        : rawChapters
+            .filter((c) => c.status === "Published")
+            .map((c) => ({
+              ...c,
+              sections: Array.isArray(c.sections)
+                ? c.sections.filter((s) => s.status === "Published")
+                : [],
+            }));
       const freeChapterLimit = Number(
         (await AppSetting.get("free_chapter_limit")) ?? 4
       );
@@ -79,10 +91,11 @@ class ChapterController {
   static async getChapterById(req, res) {
     try {
       const { id } = req.params;
+      const admin = await isAdminUser(req.user);
 
       const chapter = await Chapter.findById(id);
 
-      if (!chapter) {
+      if (!chapter || (!admin && chapter.status !== "Published")) {
         return res.status(404).json({
           message: "chapter tidak ditemukan",
         });

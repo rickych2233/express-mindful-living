@@ -23,8 +23,8 @@ class Resource {
   }
 
   static async findAll(options = {}) {
-    let query = "SELECT * FROM resources";
-    const conditions = [];
+    let query = "SELECT id, title, caption, category, status, thumbnail, content_type, content_texts, content_files, created_at FROM resources";
+    const conditions = ["NOT is_suggestion"];
     const values = [];
 
     if (options.category) {
@@ -36,9 +36,7 @@ class Resource {
       conditions.push(`status = $${values.length}`);
     }
 
-    if (conditions.length > 0) {
-      query += " WHERE " + conditions.join(" AND ");
-    }
+    query += " WHERE " + conditions.join(" AND ");
     
     query += " ORDER BY created_at DESC";
 
@@ -67,7 +65,7 @@ class Resource {
     const query = `
       UPDATE resources
       SET ${setClause.join(", ")}
-      WHERE id = $${paramIndex}
+      WHERE id = $${paramIndex} AND NOT is_suggestion
       RETURNING *
     `;
     const { rows } = await pool.query(query, values);
@@ -75,7 +73,7 @@ class Resource {
   }
 
   static async delete(id) {
-    const query = "DELETE FROM resources WHERE id = $1 RETURNING *";
+    const query = "DELETE FROM resources WHERE id = $1 AND NOT is_suggestion RETURNING *";
     const { rows } = await pool.query(query, [id]);
     return rows[0];
   }

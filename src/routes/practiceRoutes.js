@@ -1,5 +1,5 @@
 const express = require("express");
-const { authenticate, authorize } = require("../middleware/auth");
+const { authenticate, authorize, optionalAuthenticate, isAdminUser } = require("../middleware/auth");
 const adminOnly = [authenticate, authorize("admin")];
 
 const Practice = require("../models/Practice");
@@ -63,9 +63,11 @@ router.delete("/categories/:id", adminOnly, async (req, res) => {
   }
 });
 
-router.get("/", async (req, res) => {
+router.get("/", optionalAuthenticate, async (req, res) => {
   try {
-    const practices = await Practice.findAll(req.query);
+    const admin = await isAdminUser(req.user);
+    const filters = admin ? req.query : { ...req.query, status: "Published" };
+    const practices = await Practice.findAll(filters);
     res.json(practices);
   } catch (error) {
     console.error(error);

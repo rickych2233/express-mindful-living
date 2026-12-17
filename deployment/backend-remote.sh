@@ -14,6 +14,11 @@ tar -xzf "/tmp/satya-backend-$RELEASE.tgz" -C "$STAGE"
 cd "$STAGE"
 npm ci --omit=dev
 node --check index.js
+export PATH="$HOME/.cargo/bin:$PATH"
+CARGO_TARGET_DIR=/var/cache/satyatech-cargo-target cargo build --release --manifest-path "$STAGE/rust-server/Cargo.toml"
+mkdir -p "$STAGE/rust-server/target/release"
+cp /var/cache/satyatech-cargo-target/release/satyatech-rust-api "$STAGE/rust-server/target/release/satyatech-rust-api"
+chmod 755 "$STAGE/rust-server/target/release/satyatech-rust-api"
 node deployment/preflight.cjs "$LIVE" "$STAGE" > "$BACKUP/preflight.json"
 cat "$BACKUP/preflight.json"
 # Backup includes server configuration, dependencies and uploaded files.
@@ -34,6 +39,11 @@ rollback() {
 trap rollback ERR
 # The local .env and uploads are never included in the release archive.
 cp -a "$STAGE/src/." "$LIVE/src/"
+mkdir -p "$LIVE/rust-server/target/release"
+cp "$STAGE/rust-server/Cargo.toml" "$STAGE/rust-server/Cargo.lock" "$LIVE/rust-server/"
+cp -a "$STAGE/rust-server/src" "$STAGE/rust-server/tests" "$LIVE/rust-server/"
+cp "$STAGE/rust-server/target/release/satyatech-rust-api" "$LIVE/rust-server/target/release/satyatech-rust-api.new"
+mv -f "$LIVE/rust-server/target/release/satyatech-rust-api.new" "$LIVE/rust-server/target/release/satyatech-rust-api"
 cp "$STAGE/index.js" "$STAGE/package.json" "$STAGE/package-lock.json" "$LIVE/"
 cp -a "$STAGE/node_modules/." "$LIVE/node_modules/"
 sha256sum --check "$BACKUP/env.sha256"

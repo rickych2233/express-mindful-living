@@ -6,6 +6,10 @@ test('real PostgreSQL: HTTP save/read, validation, metadata and rollback', {skip
   assert.match(process.env.DB_NAME || '', /_test$/, 'Use a dedicated test database');
   const {pool} = require('../src/config/database');
   const express = require('express');
+  const jwt = require('jsonwebtoken');
+  const { ACCESS_SECRET } = require('../src/middleware/auth');
+  const token = jwt.sign({ sub: 1, email: 'admin@example.invalid' }, ACCESS_SECRET);
+  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
   const app = express(); app.use(express.json());
   app.use('/api/chapters',require('../src/routes/chapterRoutes'));
   let server;
@@ -18,7 +22,8 @@ test('real PostgreSQL: HTTP save/read, validation, metadata and rollback', {skip
   // Models already hold the pool object, so route its methods to the isolated pool.
   pool.query = isolated.query.bind(isolated); pool.connect = isolated.connect.bind(isolated);
   try {
-    await pool.query(`CREATE TABLE chapters (id SERIAL PRIMARY KEY, chapter_order INTEGER, title JSONB, description JSONB, status TEXT, thumbnail TEXT);
+    await pool.query(`CREATE TABLE users (id SERIAL PRIMARY KEY, role TEXT); INSERT INTO users (id, role) VALUES (1, 'admin');
+      CREATE TABLE chapters (id SERIAL PRIMARY KEY, chapter_order INTEGER, title JSONB, description JSONB, status TEXT, thumbnail TEXT);
       CREATE TABLE sections (id SERIAL PRIMARY KEY, chapter_id INTEGER REFERENCES chapters(id), section_order INTEGER, title JSONB, description JSONB, content JSONB, type TEXT, status TEXT);
       CREATE TABLE section_contents (id SERIAL PRIMARY KEY, section_id INTEGER REFERENCES sections(id), content_order INTEGER, title VARCHAR(255), type TEXT, is_required BOOLEAN, url TEXT, duration TEXT, instructions TEXT);
       INSERT INTO chapters(title,description) VALUES ('{"en":"Example"}', '{"en":""}');`);
@@ -30,57 +35,52 @@ test('real PostgreSQL: HTTP save/read, validation, metadata and rollback', {skip
     payload.content = { en: translatedExample.input, id: translatedExample.output };
     let saved;
     await t.test('saves and reopens bilingual text/image/text/video through HTTP',async()=>{
-      const res = await fetch(base,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      const res = await fetch(base,{method:'POST',headers,body:JSON.stringify(payload)});
       assert.equal(res.status,201); saved=(await res.json()).section;
-      const read=await (await fetch(base)).json();
+      const read=await (await fetch(base,{headers})).json();
       assert.deepEqual(read.sections[0].content,payload.content);
       assert.equal(read.sections[0].contents[1].duration,'5 Minutes');
       assert.equal(read.sections[0].contents[1].instructions,'Breathe slowly.');
     });
     await t.test('rejects mismatched language layout without changing existing data',async()=>{
-      const res=await fetch(`${base}/${saved.id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,content:{...payload.content,id:'<p>Missing media</p>'}})});
+      const res=await fetch(`${base}/${saved.id}`,{method:'PUT',headers,body:JSON.stringify({...payload,content:{...payload.content,id:'<p>Missing media</p>'}})});
       assert.equal(res.status,400);
-      assert.deepEqual((await (await fetch(base)).json()).sections[0].content,payload.content);
+      assert.deepEqual((await (await fetch(base,{headers})).json()).sections[0].content,payload.content);
     });
     await t.test('failed media INSERT rolls back both text and deleted attachments',async()=>{
       const originalError=console.error; console.error=()=>{};
       let res;
-      try {res=await fetch(`${base}/${saved.id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,title:{en:'Must roll back'},contents:[{...payload.contents[0],title:'x'.repeat(256)},payload.contents[1]]})});}
+      try {res=await fetch(`${base}/${saved.id}`,{method:'PUT',headers,body:JSON.stringify({...payload,title:{en:'Must roll back'},contents:[{...payload.contents[0],title:'x'.repeat(256)},payload.contents[1]]})});}
       finally {console.error=originalError;}
       assert.equal(res.status,500);
-      const read=(await (await fetch(base)).json()).sections[0];
+      const read=(await (await fetch(base,{headers})).json()).sections[0];
       assert.deepEqual(read.title,payload.title); assert.deepEqual(read.content,payload.content);
       assert.equal(read.contents.length,2); assert.equal(read.contents[0].id,saved.contents[0].id);
     });
     await t.test('chapter create/update includes sections in the same transaction',async()=>{
       const root=base.replace('/1/sections','');
       const chapterPayload={title:{en:'Atomic chapter'},description:{en:'Example'},status:'Drafted',sections:[payload]};
-      const created=await fetch(root,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(chapterPayload)});
+      const created=await fetch(root,{method:'POST',headers,body:JSON.stringify(chapterPayload)});
       assert.equal(created.status,201);
       const chapter=(await created.json()).chapter;
-      const sections=(await (await fetch(`${root}/${chapter.id}/sections`)).json()).sections;
+      const sections=(await (await fetch(`${root}/${chapter.id}/sections`,{headers})).json()).sections;
       assert.equal(sections.length,1);
       const broken={...chapterPayload,title:{en:'Must roll back chapter'},sections:[{...payload,id:sections[0].id,contents:[{...payload.contents[0],title:'x'.repeat(256)},payload.contents[1]]}]};
       const originalError=console.error; console.error=()=>{};
       let failed;
-      try {failed=await fetch(`${root}/${chapter.id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(broken)});}
+      try {failed=await fetch(`${root}/${chapter.id}`,{method:'PUT',headers,body:JSON.stringify(broken)});}
       finally {console.error=originalError;}
       assert.equal(failed.status,500);
-      const reopened=(await (await fetch(`${root}/${chapter.id}`)).json()).chapter;
+      const reopened=(await (await fetch(`${root}/${chapter.id}`,{headers})).json()).chapter;
       assert.deepEqual(reopened.title,chapterPayload.title);
-      const unchanged=(await (await fetch(`${root}/${chapter.id}/sections`)).json()).sections;
+      const unchanged=(await (await fetch(`${root}/${chapter.id}/sections`,{headers})).json()).sections;
       assert.equal(unchanged[0].contents[0].id,sections[0].contents[0].id);
       const before=(await pool.query('SELECT count(*)::int AS n FROM chapters')).rows[0].n;
       console.error=()=>{};
-      try {failed=await fetch(root,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...chapterPayload,sections:[{...payload,content:{en:'<div class="media-embed" data-type="image" data-index="8"></div>'}}]})});}
+      try {failed=await fetch(root,{method:'POST',headers,body:JSON.stringify({...chapterPayload,sections:[{...payload,content:{en:'<div class="media-embed" data-type="image" data-index="8"></div>'}}]})});}
       finally {console.error=originalError;}
       assert.equal(failed.status,400);
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM chapters')).rows[0].n,before);
-    });
-    await t.test('writes a reviewable example from the actual database read response',async()=>{
-      const fs=require('node:fs');
-      const read=await (await fetch(base)).json();
-      fs.writeFileSync('examples/chapter-success.json',JSON.stringify({note:'Saved and read back through local HTTP API using real, isolated PostgreSQL. Media URLs are illustrative fixtures.',...read},null,2)+'\n');
     });
   } finally {
     if(server) await new Promise(r=>server.close(r));

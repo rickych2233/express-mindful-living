@@ -1,13 +1,15 @@
 const express = require("express");
-const { authenticate, authorize } = require("../middleware/auth");
+const { authenticate, authorize, optionalAuthenticate, isAdminUser } = require("../middleware/auth");
 const adminOnly = [authenticate, authorize("admin")];
 
 const MediaFile = require("../models/MediaFile");
 const router = express.Router();
 
-router.get("/", async (req, res) => {
+router.get("/", optionalAuthenticate, async (req, res) => {
   try {
-    const mediaFiles = await MediaFile.findAll(req.query);
+    const admin = await isAdminUser(req.user);
+    const filters = admin ? req.query : { ...req.query, status: "Published" };
+    const mediaFiles = await MediaFile.findAll(filters);
     res.json(mediaFiles);
   } catch (error) {
     console.error(error);

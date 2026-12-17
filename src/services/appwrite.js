@@ -24,6 +24,9 @@ async function verifyJwt(jwt) {
     .setProject(projectId)
     .setJWT(jwt);
   const account = await new Account(client).get();
+  if (account.emailVerification !== true) {
+    throw new Error("Social account email is not verified");
+  }
   return {
     appwriteId: account.$id,
     email: account.email,

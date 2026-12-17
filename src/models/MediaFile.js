@@ -8,14 +8,18 @@ class MediaFile {
       query += " WHERE category = $1";
       values.push(filters.category);
     }
+    if (filters.status) {
+      values.push(filters.status);
+      query += `${values.length === 1 ? " WHERE" : " AND"} status = $${values.length}`;
+    }
     query += " ORDER BY created_at DESC";
     const result = await pool.query(query, values);
     return result.rows;
   }
 
-  static async create(data) {
+  static async create(data, db = pool) {
     const { name, author, format, category, date_added, status, color, shortQuote, whyItMatters, corpusConnection, relatedChapters, criticalNote, integrationQuestion, textContent, thumbnail, contentFile } = data;
-    const result = await pool.query(
+    const result = await db.query(
       `INSERT INTO media_files (name, author, format, category, date_added, status, color, short_quote, why_it_matters, corpus_connection, related_chapters, critical_note, integration_question, text_content, thumbnail, content_file)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *`,
       [

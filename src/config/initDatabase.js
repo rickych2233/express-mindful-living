@@ -1,5 +1,18 @@
 const { pool } = require("../config/database");
 
+// Per-user like rows backing POST /discussions/:id/resonate. Exported so the
+// integration test applies the exact production DDL. Ids are INTEGER to match
+// the SERIAL keys on discussions/users; existing `resonated` text counters are
+// kept as-is (no backfill) and stay the displayed totals.
+const DISCUSSION_RESONANCES_DDL = `
+    CREATE TABLE IF NOT EXISTS discussion_resonances (
+      discussion_id INTEGER NOT NULL REFERENCES discussions(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (discussion_id, user_id)
+    )
+`;
+
 async function initDatabase() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
@@ -26,6 +39,11 @@ async function initDatabase() {
   await pool.query(`
     ALTER TABLE users
     ADD COLUMN IF NOT EXISTS biometric_enabled BOOLEAN NOT NULL DEFAULT false
+  `);
+
+  await pool.query(`
+    ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT true
   `);
 
   await pool.query(`
@@ -203,6 +221,24 @@ async function initDatabase() {
   `);
 
   await pool.query(`
+    ALTER TABLE notes ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+    ALTER TABLE bookmarks ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+    ALTER TABLE discussions ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    ALTER TABLE discussions ADD COLUMN IF NOT EXISTS chapter_id INTEGER REFERENCES chapters(id) ON DELETE SET NULL;
+    CREATE TABLE IF NOT EXISTS community_categories (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, color VARCHAR(50) NOT NULL, count INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS discussion_replies (id SERIAL PRIMARY KEY, discussion_id INTEGER REFERENCES discussions(id) ON DELETE CASCADE, name VARCHAR(255), avatar TEXT, message TEXT, date VARCHAR(255), reported VARCHAR(255), status VARCHAR(50) DEFAULT 'Visible');
+    ALTER TABLE discussion_replies ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    ALTER TABLE discussion_replies ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+    CREATE TABLE IF NOT EXISTS reported_discussions (id SERIAL PRIMARY KEY, discussion_message TEXT, date VARCHAR(255), reason VARCHAR(255), reported_user_name VARCHAR(255), reported_user_avatar TEXT, reported_by_name VARCHAR(255), reported_by_avatar TEXT, status VARCHAR(50) DEFAULT 'Visible', ignored BOOLEAN DEFAULT false);
+    ALTER TABLE reported_discussions ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    ALTER TABLE community_categories ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    CREATE TABLE IF NOT EXISTS notifications (id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, title TEXT NOT NULL, body TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'general', data JSONB NOT NULL DEFAULT '{}', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+    CREATE TABLE IF NOT EXISTS notification_reads (notification_id INTEGER NOT NULL REFERENCES notifications(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, read_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (notification_id, user_id));
+  `);
+
+  await pool.query(DISCUSSION_RESONANCES_DDL);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS practice_categories (
       id SERIAL PRIMARY KEY,
       name VARCHAR(255) UNIQUE NOT NULL,
@@ -353,10 +389,22 @@ async function initDatabase() {
     }
   }
 
-  // Delete all other roles except 'Super Admin'
+
   await pool.query(`
-    DELETE FROM roles
-    WHERE name != 'Super Admin'
+    ALTER TABLE resources
+      ADD COLUMN IF NOT EXISTS is_suggestion BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS suggested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS published_media_id INTEGER REFERENCES media_files(id) ON DELETE SET NULL
+  `);
+  await pool.query(`
+    UPDATE resources SET is_suggestion = TRUE
+    WHERE status = 'Suggested' AND NOT is_suggestion
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS resources_pending_suggestions_idx
+    ON resources (id DESC) WHERE is_suggestion AND status = 'Suggested'
   `);
 
   // Global app configuration (JSONB values), remote-controlled from the
@@ -375,4 +423,4 @@ async function initDatabase() {
   `);
 }
 
-module.exports = { initDatabase };
+module.exports = { initDatabase, DISCUSSION_RESONANCES_DDL };

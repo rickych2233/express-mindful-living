@@ -13,10 +13,10 @@ class DiscussionReply {
     return rows;
   }
 
-  static async create(data) {
+  static async create(data, db = pool) {
     const { discussion_id, name, avatar, message, date, reported, status, user_id } = data;
     const query = "INSERT INTO discussion_replies (discussion_id, name, avatar, message, date, reported, status, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *";
-    const { rows } = await pool.query(query, [discussion_id, name, avatar, message, date, reported, status || 'Visible', user_id]);
+    const { rows } = await db.query(query, [discussion_id, name, avatar, message, date, reported, status || 'Visible', user_id]);
     return rows[0];
   }
 
