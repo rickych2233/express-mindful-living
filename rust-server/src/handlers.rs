@@ -507,7 +507,72 @@ pub async fn get_practices(
             &json!({ "message": "Server error" }),
         );
     };
-    let items: Vec<Value> = rows.iter().map(row_to_json).collect();
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut obj = row_to_json(row);
+            if let Some(map) = obj.as_object_mut() {
+                let default_dur = map
+                    .get("duration")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("5 mins")
+                    .to_string();
+                let mut first_url: Option<String> = None;
+                if let Some(Value::Array(sessions)) = map.get_mut("sessions_data") {
+                    for s in sessions.iter_mut() {
+                        if let Some(s_map) = s.as_object_mut() {
+                            let mut file_name = s_map
+                                .get("contentFileName")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if file_name.ends_with(".opus") {
+                                file_name = format!("{}.mp3", &file_name[..file_name.len() - 5]);
+                                s_map.insert(
+                                    "contentFileName".to_string(),
+                                    Value::String(file_name.clone()),
+                                );
+                            }
+                            let url_opt = s_map
+                                .get("url")
+                                .and_then(|v| v.as_str())
+                                .filter(|u| !u.is_empty())
+                                .map(|u| u.to_string())
+                                .or_else(|| {
+                                    if !file_name.is_empty() {
+                                        if file_name.starts_with("/uploads/") {
+                                            Some(file_name)
+                                        } else {
+                                            Some(format!("/uploads/{file_name}"))
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                });
+                            if let Some(u) = url_opt {
+                                if first_url.is_none() {
+                                    first_url = Some(u.clone());
+                                }
+                                s_map.insert("url".to_string(), Value::String(u));
+                            }
+                            if s_map.get("duration").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+                                s_map.insert(
+                                    "duration".to_string(),
+                                    Value::String(default_dur.clone()),
+                                );
+                            }
+                        }
+                    }
+                }
+                if map.get("video_url").is_none() {
+                    if let Some(u) = first_url {
+                        map.insert("video_url".to_string(), Value::String(u));
+                    }
+                }
+            }
+            obj
+        })
+        .collect();
     let bytes = Bytes::from(serde_json::to_vec(&items).unwrap_or_default());
     state.set_cached(cache_key, bytes.clone(), CACHE_TTL);
     json_bytes_response(StatusCode::OK, bytes)
@@ -626,7 +691,116 @@ pub async fn get_media(
             &json!({ "message": "Server error" }),
         );
     };
-    let items: Vec<Value> = rows.iter().map(row_to_json).collect();
+    let mut items: Vec<Value> = rows.iter().map(row_to_json).collect();
+
+    if !admin {
+        let ch_rows = client
+            .query(
+                "SELECT id, chapter_order, title FROM chapters WHERE status = 'Published' ORDER BY chapter_order ASC",
+                &[],
+            )
+            .await
+            .unwrap_or_default();
+
+        let build_ch_label = |order: i32, title_val: &Value| -> Value {
+            let prefix = format!("Ch {order} · ");
+            if let Some(obj) = title_val.as_object() {
+                let mut out = serde_json::Map::new();
+                for (lang, v) in obj {
+                    if let Some(s) = v.as_str() {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            out.insert(lang.clone(), Value::String(format!("{prefix}{trimmed}")));
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    return Value::Object(out);
+                }
+            }
+            let s = title_val.as_str().unwrap_or("").trim();
+            if s.is_empty() {
+                Value::String(format!("{prefix}Chapter {order}"))
+            } else {
+                Value::String(format!("{prefix}{s}"))
+            }
+        };
+
+        let mut ch_map: HashMap<i64, Value> = HashMap::new();
+        let mut fallback_ch: Option<Value> = None;
+        for (idx, ch_row) in ch_rows.iter().enumerate() {
+            let ch_json = row_to_json(ch_row);
+            let ch_id = ch_json.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+            let order = ch_json
+                .get("chapter_order")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .unwrap_or((idx + 1) as i32);
+            let title_val = ch_json.get("title").cloned().unwrap_or(Value::Null);
+            let label = build_ch_label(order, &title_val);
+            if fallback_ch.is_none() {
+                fallback_ch = Some(label.clone());
+            }
+            if ch_id > 0 {
+                ch_map.insert(ch_id, label);
+            }
+        }
+
+        for item in items.iter_mut() {
+            if let Some(map) = item.as_object_mut() {
+                if let Some(Value::Object(thumb_obj)) = map.get("thumbnail") {
+                    if let Some(Value::String(p)) = thumb_obj.get("preview") {
+                        map.insert("thumbnail".to_string(), Value::String(p.clone()));
+                    }
+                }
+                if let Some(Value::Object(cf_map)) = map.get_mut("content_file") {
+                    let has_url = cf_map
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false);
+                    if !has_url {
+                        let fn_opt = cf_map
+                            .get("filename")
+                            .or_else(|| cf_map.get("contentFileName"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        if let Some(f) = fn_opt {
+                            let u = if f.starts_with("/uploads/") {
+                                f
+                            } else {
+                                format!("/uploads/{f}")
+                            };
+                            cf_map.insert("url".to_string(), Value::String(u));
+                        }
+                    }
+                }
+                let raw_rel = map
+                    .get("related_chapters")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                map.insert("related_chapter_ids".to_string(), Value::Array(raw_rel.clone()));
+                let mut mapped_rel: Vec<Value> = Vec::new();
+                for entry in raw_rel {
+                    if let Some(id_num) = entry.as_i64().or_else(|| entry.as_str().and_then(|s| s.trim().parse::<i64>().ok())) {
+                        if let Some(lbl) = ch_map.get(&id_num) {
+                            mapped_rel.push(lbl.clone());
+                        }
+                    } else if entry.is_string() || entry.is_object() {
+                        mapped_rel.push(entry);
+                    }
+                }
+                if mapped_rel.is_empty() {
+                    if let Some(ref fb) = fallback_ch {
+                        mapped_rel.push(fb.clone());
+                    }
+                }
+                map.insert("related_chapters".to_string(), Value::Array(mapped_rel));
+            }
+        }
+    }
+
     let bytes = Bytes::from(serde_json::to_vec(&items).unwrap_or_default());
     state.set_cached(cache_key, bytes.clone(), CACHE_TTL);
     json_bytes_response(StatusCode::OK, bytes)

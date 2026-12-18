@@ -48,8 +48,10 @@ router.post("/", upload.single("file"), (req, res) => {
     });
   }
 
-  // Siapkan nama file output kompresi
-  const compressedFilename = "compressed-" + req.file.filename;
+  // Siapkan nama file output kompresi (paksa .mp3 untuk audio dan .mp4 untuk video agar kompatibel di iOS & Android)
+  const baseName = path.basename(req.file.filename, path.extname(req.file.filename));
+  const outExt = isAudio ? ".mp3" : isVideo ? ".mp4" : path.extname(req.file.filename);
+  const compressedFilename = "compressed-" + baseName + outExt;
   const compressedFilePath = path.join(uploadDir, compressedFilename);
 
   // Proses kompresi berjalan di latar belakang (background)

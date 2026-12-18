@@ -45,7 +45,27 @@ class Practice {
     query += " ORDER BY order_index ASC, created_at DESC";
 
     const { rows } = await pool.query(query, values);
-    return rows;
+    return rows.map((row) => {
+      if (Array.isArray(row.sessions_data)) {
+        row.sessions_data = row.sessions_data.map((s) => {
+          if (!s || typeof s !== "object") return s;
+          let fn = s.contentFileName || "";
+          if (fn.endsWith(".opus")) fn = fn.replace(/\.opus$/, ".mp3");
+          const url = s.url || (fn ? (fn.startsWith("/uploads/") ? fn : `/uploads/${fn}`) : undefined);
+          return {
+            ...s,
+            contentFileName: fn || s.contentFileName,
+            ...(url ? { url } : {}),
+            duration: s.duration || row.duration || "5 mins",
+          };
+        });
+        const firstUrl = row.sessions_data.find((s) => s && s.url)?.url;
+        if (firstUrl && !row.video_url) {
+          row.video_url = firstUrl;
+        }
+      }
+      return row;
+    });
   }
 
   static async update(id, updates) {
